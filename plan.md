@@ -1,7 +1,7 @@
 # High-Performance SPSC Ring Buffer with FlatBuffers Integration
 **Process Model:** Strict Incremental
 **Current Increment:** Increment 1 (SPSC Queue + Zero-Copy Serialization)
-**Status:** In Progress
+**Status:** In Progress — Cycle 1 Complete ✅, Cycle 2 Next
 
 ## 🎯 Increment 1 Objective
 Build a lock-free, Single-Producer/Single-Consumer (SPSC) ring buffer in Rust that natively transports FlatBuffers payloads. The implementation must achieve zero-copy reads, utilize strict `Acquire/Release` memory semantics, and eliminate false sharing via cache-line padding.
@@ -10,12 +10,13 @@ Build a lock-free, Single-Producer/Single-Consumer (SPSC) ring buffer in Rust th
 
 ## 🔄 Execution Cycles
 
-### [ ] Cycle 1: FlatBuffers Schema & Code Generation
+### [x] Cycle 1: FlatBuffers Schema & Code Generation ✅
 **Goal:** Define the data payload structure and generate the Rust bindings.
+**Completed:** 2026-06-25 | **Commit:** `c3b7c7a`
 * **Tasks:**
-    * [ ] Create `schemas/event.fbs` defining a high-throughput payload (e.g., a tick data event with `timestamp`, `symbol`, `price`, and `volume`).
-    * [ ] Configure the build script (`build.rs`) to automatically compile `event.fbs` using the `flatc` compiler into Rust code.
-    * [ ] Write a basic unit test to verify serialization and zero-copy deserialization of the generated `Event` struct in isolation.
+    * [x] Create `schemas/event.fbs` defining a high-throughput payload (tick data event with `timestamp_ns`, `symbol`, `price`, `volume`, and `sequence_id`).
+    * [x] Configure the build script (`build.rs`) to automatically compile `event.fbs` using the `flatc` compiler into Rust code.
+    * [x] Write unit tests to verify serialization and zero-copy deserialization of the generated `Event` struct in isolation. (4 tests: roundtrip, zero-copy proof, sequential serialization, default values)
 
 ### [ ] Cycle 2: SPSC Memory Layout & Core Architecture
 **Goal:** Scaffold the memory-safe ring buffer without serialization logic.
