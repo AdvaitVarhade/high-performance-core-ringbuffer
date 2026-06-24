@@ -1,0 +1,20 @@
+# Rust build artifacts
+/core-ringbuffer/target/
+target/
+
+# Cargo lock is checked in for libraries per Rust convention
+# but we include it here for reproducible builds
+# Cargo.lock
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# FlatBuffers generated intermediate files (we commit the generated Rust code)
+*.bfbs

@@ -1,0 +1,59 @@
+# High-Performance SPSC Ring Buffer with FlatBuffers Integration
+**Process Model:** Strict Incremental
+**Current Increment:** Increment 1 (SPSC Queue + Zero-Copy Serialization)
+**Status:** In Progress
+
+## 🎯 Increment 1 Objective
+Build a lock-free, Single-Producer/Single-Consumer (SPSC) ring buffer in Rust that natively transports FlatBuffers payloads. The implementation must achieve zero-copy reads, utilize strict `Acquire/Release` memory semantics, and eliminate false sharing via cache-line padding.
+
+---
+
+## 🔄 Execution Cycles
+
+### [ ] Cycle 1: FlatBuffers Schema & Code Generation
+**Goal:** Define the data payload structure and generate the Rust bindings.
+* **Tasks:**
+    * [ ] Create `schemas/event.fbs` defining a high-throughput payload (e.g., a tick data event with `timestamp`, `symbol`, `price`, and `volume`).
+    * [ ] Configure the build script (`build.rs`) to automatically compile `event.fbs` using the `flatc` compiler into Rust code.
+    * [ ] Write a basic unit test to verify serialization and zero-copy deserialization of the generated `Event` struct in isolation.
+
+### [ ] Cycle 2: SPSC Memory Layout & Core Architecture
+**Goal:** Scaffold the memory-safe ring buffer without serialization logic.
+* **Tasks:**
+    * [ ] Define the `Sequence` and `Cursor` structs with `#[repr(C, align(64))]` to prevent false sharing.
+    * [ ] Implement the `RingBuffer<T>` struct initialized with a power-of-two capacity.
+    * [ ] Implement bitwise masking (`sequence & (capacity - 1)`) for O(1) index calculation.
+    * [ ] Write foundational tests verifying power-of-two enforcement and basic capacity allocation.
+
+### [ ] Cycle 3: Lock-Free Synchronization & Integration
+**Goal:** Implement thread-safe data handoffs using FlatBuffers payloads.
+* **Tasks:**
+    * [ ] Implement the `Producer` trait/struct using `AtomicU64` with `Ordering::Release` for committing written FlatBuffer bytes to the queue.
+    * [ ] Implement the `Consumer` trait/struct using `AtomicU64` with `Ordering::Acquire` for reading bytes.
+    * [ ] Integrate FlatBuffers: Ensure the producer writes the serialized byte array directly into the pre-allocated ring buffer slot, and the consumer reads it via FlatBuffers' zero-copy `get_root_as_event`.
+
+### [ ] Cycle 4: Concurrency Validation & Benchmarking
+**Goal:** Prove memory safety and measure nanosecond latency.
+* **Tasks:**
+    * [ ] Write a multi-threaded integration test spawning one producer thread and one consumer thread, verifying 1,000,000 sequential messages pass successfully.
+    * [ ] Set up `loom` tests to exhaustively verify the `Acquire/Release` interleavings for the SPSC handoff.
+    * [ ] Write `criterion` benchmarks to measure peak throughput and p99 latency of the SPSC queue.
+
+---
+
+## 🚀 Future Increments (Pending Increment 1 Sign-off)
+* **Increment 2:** SPMC (Single-Producer/Multi-Consumer) with sequence barriers.
+* **Increment 3:** MPSC (Multi-Producer/Single-Consumer) with atomic CAS retry loops.
+* **Increment 4:** Dynamic Wait Strategy (Busy-Spin, Yield, Sleep).
+
+---
+
+## 🐛 Bug Tracking & Resolution Ledger
+*Use this section to document elusive bugs, race conditions, or memory layout issues encountered during the cycles. Keep entries concise.*
+
+| Date | Bug / Issue Description | Root Cause | Resolution / Fix Applied |
+| :--- | :--- | :--- | :--- |
+| YYYY-MM-DD | *Example: High p99 latency spikes under heavy load.* | *Example: False sharing between producer and consumer sequence counters on the same CPU cache line.* | *Example: Applied `#[repr(C, align(64))]` to force cache-line separation.* |
+| | | | |
+| | | | |
+| | | | |

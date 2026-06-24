@@ -1,0 +1,44 @@
+// =============================================================================
+// FlatBuffers Schema: High-Throughput Tick Data Event
+// =============================================================================
+// This schema defines the binary wire format for market tick events flowing
+// through the SPSC ring buffer. FlatBuffers guarantees zero-copy deserialization:
+// the consumer reads directly from the ring buffer slot memory without any
+// parsing, allocation, or memcpy.
+//
+// Design Decisions:
+//   - All numeric fields use fixed-width types (int64/float64) to ensure
+//     deterministic memory layout and avoid varint encoding overhead.
+//   - `timestamp_ns` uses nanosecond-precision epoch time (int64) rather than
+//     a FlatBuffers struct to keep the hot-path access a single pointer offset.
+//   - `symbol` is a string field (variable-length) to support arbitrary ticker
+//     symbols. In a production HFT system, this would be replaced with a
+//     fixed-size enum or integer ID for cache-line-optimal access.
+// =============================================================================
+
+namespace event;
+
+/// A single market tick event representing a trade or quote update.
+/// This is the fundamental unit of data transported through the ring buffer.
+table Event {
+    /// Nanosecond-precision Unix epoch timestamp.
+    /// Using int64 instead of uint64 for cross-language compatibility.
+    timestamp_ns: int64;
+
+    /// Ticker symbol identifier (e.g., "AAPL", "BTC-USD").
+    symbol: string;
+
+    /// Execution price in the quote currency.
+    /// Using float64 (double) for sufficient precision in financial calculations.
+    price: float64;
+
+    /// Trade volume (number of shares/contracts/units).
+    volume: uint64;
+
+    /// Sequential event ID for ordering verification in tests.
+    /// Critical for validating SPSC ordering guarantees.
+    sequence_id: uint64;
+}
+
+/// Root type declaration — required by flatc for code generation.
+root_type Event;

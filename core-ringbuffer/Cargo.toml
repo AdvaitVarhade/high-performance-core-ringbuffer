@@ -1,0 +1,23 @@
+[package]
+name = "core-ringbuffer"
+version = "0.1.0"
+edition = "2024"
+description = "Ultra-low-latency SPSC ring buffer with FlatBuffers zero-copy serialization"
+license = "MIT"
+
+# ============================================================================
+# Dependencies
+# ============================================================================
+# The flatbuffers crate provides the runtime library for zero-copy access
+# to FlatBuffers-encoded data. It is a thin wrapper over raw byte slices
+# with bounds-checked pointer arithmetic — no allocations on the read path.
+# ============================================================================
+
+[dependencies]
+flatbuffers = "25.2.10"
+
+[dev-dependencies]
+# criterion will be added in Cycle 4 for benchmarking
+
+[build-dependencies]
+# No Rust build deps needed — build.rs invokes flatc directly via std::process::Command
