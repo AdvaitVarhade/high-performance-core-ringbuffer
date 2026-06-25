@@ -26,6 +26,11 @@ pub mod event_generated;
 pub mod sequence;
 
 // ---------------------------------------------------------------------------
+// Module: Lock-free sequence barrier for dependency tracking (Cycle 1, Increment 2)
+// ---------------------------------------------------------------------------
+pub mod barrier;
+
+// ---------------------------------------------------------------------------
 // Module: Pre-allocated ring buffer with power-of-two capacity (Cycle 2)
 // ---------------------------------------------------------------------------
 pub mod buffer;
@@ -46,6 +51,7 @@ pub use event_generated::event::*;
 pub use sequence::{Sequence, Cursor};
 pub use buffer::RingBuffer;
 pub use spsc::{Producer, Consumer, Slot, Full, spsc as new_spsc};
+pub use barrier::SequenceBarrier;
 
 
 // =============================================================================
