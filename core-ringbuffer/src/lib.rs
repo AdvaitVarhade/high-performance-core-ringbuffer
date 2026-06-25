@@ -49,6 +49,11 @@ pub mod spsc;
 // ---------------------------------------------------------------------------
 pub mod spmc;
 
+// ---------------------------------------------------------------------------
+// Module: Lock-free MPSC queue (Cycle 1/2, Increment 3)
+// ---------------------------------------------------------------------------
+pub mod mpsc;
+
 // Re-export the generated event types at crate root for ergonomic access.
 pub use event_generated::event::*;
 

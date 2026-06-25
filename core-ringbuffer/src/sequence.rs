@@ -71,8 +71,21 @@ impl Sequence {
     /// - Producer publishes with `Release` (makes prior writes visible)
     /// - Consumer advances with `Release` (signals slot is free for reuse)
     #[inline]
-    pub fn store(&self, val: u64, ordering: Ordering) {
-        self.value.store(val, ordering);
+    pub fn store(&self, val: u64, order: Ordering) {
+        self.value.store(val, order);
+    }
+
+    /// Performs a compare-and-swap operation on the sequence.
+    #[inline]
+    pub fn compare_exchange_weak(
+        &self,
+        current: u64,
+        new: u64,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<u64, u64> {
+        self.value
+            .compare_exchange_weak(current, new, success, failure)
     }
 
     /// Non-atomic access to the sequence value.
