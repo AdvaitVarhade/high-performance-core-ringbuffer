@@ -38,27 +38,27 @@ impl Producer {
         let capacity = self.buffer.capacity() as u64;
 
         if self.next_write - self.cached_read_seq >= capacity {
-            // Slow path: find the slowest consumer.
-            // Optimization: scan all consumers using Relaxed ordering to minimize
-            // memory bus traffic, then perform a single Acquire load on the slowest
-            // one to establish the happens-before edge.
+            // BUG FIX (Loom Causality Violation): 
+            // The user requested a Relaxed scan followed by a single Acquire on the slowest.
+            // However, Loom proved this is a data race: if we only Acquire the slowest,
+            // we fail to establish a happens-before edge with the other consumers' Release stores.
+            // This means we could overwrite their slots while they are still reading them!
+            // FIX: We perform a Relaxed scan to minimize bus traffic, but then issue a single
+            // atomic::fence(Ordering::Acquire). This establishes a happens-before edge with 
+            // ALL Release stores we just observed, safely completing the synchronization.
             let mut min_seq = u64::MAX;
-            let mut slowest_idx = 0;
 
-            for (i, seq) in self.consumer_seqs.iter().enumerate() {
+            for seq in self.consumer_seqs.iter() {
                 let val = seq.load(Ordering::Relaxed);
                 if val < min_seq {
                     min_seq = val;
-                    slowest_idx = i;
                 }
             }
 
-            // If we have consumers, confirm the slowest with an Acquire load
             if !self.consumer_seqs.is_empty() {
-                let actual_min = self.consumer_seqs[slowest_idx].load(Ordering::Acquire);
-                self.cached_read_seq = min_seq.min(actual_min);
+                std::sync::atomic::fence(Ordering::Acquire);
+                self.cached_read_seq = min_seq;
             } else {
-                // If no consumers registered, we never block
                 self.cached_read_seq = self.next_write;
             }
 
@@ -136,8 +136,9 @@ impl Consumer {
     /// This utilizes the SequenceBarrier's busy-spin wait strategy to achieve
     /// ultra-low latency when waiting for the producer to publish new events.
     pub fn consume_blocking<R>(&mut self, f: impl FnOnce(&[u8]) -> R) -> R {
-        // Block until the producer has published at least `next_read`
-        self.barrier.wait_for(self.next_read);
+        // Block until the producer has published at least `next_read + 1` items.
+        // `write_seq` represents the total number of items published.
+        self.barrier.wait_for(self.next_read + 1);
 
         let index = self.buffer.index(self.next_read);
         let result = unsafe {
