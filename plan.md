@@ -1,7 +1,7 @@
 # High-Performance SPSC Ring Buffer with FlatBuffers Integration
 **Process Model:** Strict Incremental
 **Current Increment:** Increment 1 (SPSC Queue + Zero-Copy Serialization)
-**Status:** In Progress — Cycle 1 Complete ✅, Cycle 2 Next
+**Status:** In Progress — Cycle 1 ✅, Cycle 2 ✅ Complete, Cycle 3 Next
 
 ## 🎯 Increment 1 Objective
 Build a lock-free, Single-Producer/Single-Consumer (SPSC) ring buffer in Rust that natively transports FlatBuffers payloads. The implementation must achieve zero-copy reads, utilize strict `Acquire/Release` memory semantics, and eliminate false sharing via cache-line padding.
@@ -18,13 +18,14 @@ Build a lock-free, Single-Producer/Single-Consumer (SPSC) ring buffer in Rust th
     * [x] Configure the build script (`build.rs`) to automatically compile `event.fbs` using the `flatc` compiler into Rust code.
     * [x] Write unit tests to verify serialization and zero-copy deserialization of the generated `Event` struct in isolation. (4 tests: roundtrip, zero-copy proof, sequential serialization, default values)
 
-### [ ] Cycle 2: SPSC Memory Layout & Core Architecture
+### [x] Cycle 2: SPSC Memory Layout & Core Architecture ✅
 **Goal:** Scaffold the memory-safe ring buffer without serialization logic.
+**Completed:** 2026-06-25 | **Commit:** `61b75d9`
 * **Tasks:**
-    * [ ] Define the `Sequence` and `Cursor` structs with `#[repr(C, align(64))]` to prevent false sharing.
-    * [ ] Implement the `RingBuffer<T>` struct initialized with a power-of-two capacity.
-    * [ ] Implement bitwise masking (`sequence & (capacity - 1)`) for O(1) index calculation.
-    * [ ] Write foundational tests verifying power-of-two enforcement and basic capacity allocation.
+    * [x] Define the `Sequence` and `Cursor` structs with `#[repr(C, align(64))]` to prevent false sharing. (Verified: 64-byte size, 64-byte alignment, adjacent instances on separate cache lines)
+    * [x] Implement the `RingBuffer<T>` struct initialized with a power-of-two capacity. (Pre-allocated `UnsafeCell<MaybeUninit<T>>` slots, `Send+Sync` for `T: Send`)
+    * [x] Implement bitwise masking (`sequence & (capacity - 1)`) for O(1) index calculation. (Verified equivalence to modulo across 10,000 sequence values)
+    * [x] Write foundational tests verifying power-of-two enforcement and basic capacity allocation. (32 new tests, 37 total passing)
 
 ### [ ] Cycle 3: Lock-Free Synchronization & Integration
 **Goal:** Implement thread-safe data handoffs using FlatBuffers payloads.
