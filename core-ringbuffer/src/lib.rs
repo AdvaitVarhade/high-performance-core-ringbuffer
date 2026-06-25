@@ -6,8 +6,8 @@
 //
 // Increment 1 builds this from the ground up across 4 execution cycles:
 //   Cycle 1: FlatBuffers schema & code generation ✅
-//   Cycle 2: SPSC memory layout & core architecture ← CURRENT
-//   Cycle 3: Lock-free synchronization & FlatBuffers integration
+//   Cycle 2: SPSC memory layout & core architecture ✅
+//   Cycle 3: Lock-free synchronization & FlatBuffers integration ← CURRENT
 //   Cycle 4: Concurrency validation & benchmarking
 // =============================================================================
 
@@ -23,25 +23,29 @@ pub mod event_generated;
 // ---------------------------------------------------------------------------
 // Module: Cache-line aligned atomic sequence counters (Cycle 2)
 // ---------------------------------------------------------------------------
-// `Sequence` and `Cursor` are the atomic position trackers used by the
-// producer and consumer. Each is padded to 64 bytes to prevent false sharing.
-// ---------------------------------------------------------------------------
 pub mod sequence;
 
 // ---------------------------------------------------------------------------
 // Module: Pre-allocated ring buffer with power-of-two capacity (Cycle 2)
 // ---------------------------------------------------------------------------
-// `RingBuffer<T>` is the core circular array. Slots are pre-allocated at
-// initialization. Index calculation uses bitwise AND masking for O(1) access.
-// ---------------------------------------------------------------------------
 pub mod buffer;
+
+// ---------------------------------------------------------------------------
+// Module: Lock-free SPSC queue with FlatBuffers integration (Cycle 3)
+// ---------------------------------------------------------------------------
+// Ties together Sequence + RingBuffer into a complete lock-free queue.
+// Producer publishes with Release ordering; Consumer reads with Acquire.
+// FlatBuffers payloads are deserialized zero-copy from ring buffer slots.
+// ---------------------------------------------------------------------------
+pub mod spsc;
 
 // Re-export the generated event types at crate root for ergonomic access.
 pub use event_generated::event::*;
 
-// Re-export core Cycle 2 types at crate root.
+// Re-export core types at crate root.
 pub use sequence::{Sequence, Cursor};
 pub use buffer::RingBuffer;
+pub use spsc::{Producer, Consumer, Slot, Full, spsc as new_spsc};
 
 
 // =============================================================================
