@@ -8,16 +8,25 @@ license = "MIT"
 # ============================================================================
 # Dependencies
 # ============================================================================
-# The flatbuffers crate provides the runtime library for zero-copy access
-# to FlatBuffers-encoded data. It is a thin wrapper over raw byte slices
-# with bounds-checked pointer arithmetic — no allocations on the read path.
-# ============================================================================
 
 [dependencies]
 flatbuffers = "25.2.10"
 
 [dev-dependencies]
-# criterion will be added in Cycle 4 for benchmarking
+# Criterion: statistically rigorous benchmarking framework.
+# Used in Cycle 4 to measure peak throughput and p99 latency.
+criterion = { version = "0.5", features = ["html_reports"] }
+
+# Loom: deterministic concurrency testing via exhaustive interleaving exploration.
+# Used in Cycle 4 to model-check the Acquire/Release memory ordering protocol.
+loom = "0.7"
 
 [build-dependencies]
-# No Rust build deps needed — build.rs invokes flatc directly via std::process::Command
+# No Rust build deps — build.rs invokes flatc directly via std::process::Command
+
+# ============================================================================
+# Benchmark configuration
+# ============================================================================
+[[bench]]
+name = "spsc_bench"
+harness = false
