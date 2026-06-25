@@ -26,6 +26,11 @@ pub mod event_generated;
 pub mod sequence;
 
 // ---------------------------------------------------------------------------
+// Module: Dynamic Adaptive Wait Strategy (Increment 4)
+// ---------------------------------------------------------------------------
+pub mod wait;
+
+// ---------------------------------------------------------------------------
 // Module: Lock-free sequence barrier for dependency tracking (Cycle 1, Increment 2)
 // ---------------------------------------------------------------------------
 pub mod barrier;

@@ -28,6 +28,8 @@ use std::sync::Arc;
 
 use crate::buffer::RingBuffer;
 use crate::sequence::Sequence;
+use crate::wait::{BusySpin, WaitStrategy};
+
 
 /// Maximum payload size per ring buffer slot (bytes).
 ///
@@ -297,14 +299,17 @@ impl Producer {
 /// over the original bytes — no parsing, no allocation, no memcpy.
 ///
 /// [`try_consume`]: Consumer::try_consume
-pub struct Consumer {
+pub struct Consumer<W: WaitStrategy> {
     inner: Arc<Inner>,
     /// Next sequence number to read. Local to the consumer thread (non-atomic).
     /// Only the consumer reads/writes this field.
     next_read: u64,
+    wait_strategy: W,
 }
 
-impl Consumer {
+unsafe impl<W: WaitStrategy> Send for Consumer<W> {}
+
+impl<W: WaitStrategy> Consumer<W> {
     /// Attempts to consume the next available payload.
     ///
     /// If data is available, calls `f` with the raw bytes from the slot and
@@ -357,6 +362,27 @@ impl Consumer {
         Some(result)
     }
 
+    /// Consumes the next available payload, blocking if it is not yet available.
+    pub fn consume_blocking<R>(&mut self, f: impl FnOnce(&[u8]) -> R) -> R {
+        let index = self.inner.buffer.index(self.next_read);
+        
+        let result = unsafe {
+            let slot_ptr = self.inner.buffer.slot(index);
+            let slot = (&*slot_ptr).assume_init_ref();
+            
+            self.wait_strategy.wait_for(|| {
+                self.inner.write_seq.load(Ordering::Acquire) > self.next_read
+            });
+            
+            f(slot.data())
+        };
+
+        self.next_read += 1;
+        self.inner.read_seq.store(self.next_read, Ordering::Release);
+
+        result
+    }
+
     /// Returns the number of items available to consume (approximate).
     #[inline]
     pub fn available_count(&self) -> u64 {
@@ -396,7 +422,12 @@ impl Consumer {
 ///     assert_eq!(data, b"hello world");
 /// }).expect("should have data");
 /// ```
-pub fn spsc(capacity: usize) -> (Producer, Consumer) {
+pub fn spsc(capacity: usize) -> (Producer, Consumer<BusySpin>) {
+    spsc_with_wait(capacity, BusySpin)
+}
+
+/// Creates a new SPSC queue using a custom wait strategy.
+pub fn spsc_with_wait<W: WaitStrategy>(capacity: usize, wait_strategy: W) -> (Producer, Consumer<W>) {
     let buffer = RingBuffer::<Slot>::new(capacity);
 
     // Pre-initialize all slots to avoid MaybeUninit UB when creating
@@ -422,8 +453,9 @@ pub fn spsc(capacity: usize) -> (Producer, Consumer) {
     };
 
     let consumer = Consumer {
-        inner,
+        inner: Arc::clone(&inner),
         next_read: 0,
+        wait_strategy,
     };
 
     (producer, consumer)

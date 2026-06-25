@@ -167,9 +167,65 @@ fn bench_mpsc_flatbuffers(c: &mut Criterion) {
     group.finish();
 }
 
+// =============================================================================
+// Adaptive Tuner Benchmarks
+// =============================================================================
+
+fn bench_mpsc_adaptive_crossthread(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mpsc_adaptive_crossthread");
+    let data = [0u8; 64];
+
+    // Benchmark: 4 Producers, 1 Consumer with Adaptive Tuner
+    {
+        let msgs_per_producer = 25_000u64;
+        let num_producers = 4;
+        let total_msgs = msgs_per_producer * (num_producers as u64);
+        group.throughput(Throughput::Elements(total_msgs));
+        
+        group.bench_function("4p_1c_100k_msgs_adaptive", |b| {
+            b.iter(|| {
+                let (producers, mut consumer) = mpsc::mpsc_adaptive(1024, num_producers);
+
+                let mut p_handles = Vec::new();
+                for mut producer in producers {
+                    let h = thread::spawn(move || {
+                        for _ in 0..msgs_per_producer {
+                            loop {
+                                if producer.try_publish(&data).is_ok() {
+                                    break;
+                                }
+                                std::hint::spin_loop();
+                            }
+                        }
+                    });
+                    p_handles.push(h);
+                }
+
+                let c_handle = thread::spawn(move || {
+                    let mut received = 0;
+                    while received < total_msgs {
+                        consumer.consume_blocking(|d| {
+                            black_box(d);
+                        });
+                        received += 1;
+                    }
+                });
+
+                for h in p_handles {
+                    h.join().unwrap();
+                }
+                c_handle.join().unwrap();
+            });
+        });
+    }
+
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_mpsc_throughput_crossthread,
+    bench_mpsc_adaptive_crossthread,
     bench_mpsc_flatbuffers,
 );
 criterion_main!(benches);

@@ -1,6 +1,7 @@
 use crate::sequence::Sequence;
 use crate::buffer::RingBuffer;
 use crate::spsc::Full;
+use crate::wait::{BusySpin, WaitStrategy};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -112,15 +113,16 @@ impl Producer {
 // Consumer
 // =============================================================================
 
-pub struct Consumer {
+pub struct Consumer<W: WaitStrategy> {
     buffer: Arc<RingBuffer<MpscSlot>>,
     read_seq: Arc<Sequence>,
     next_read: u64,
+    wait_strategy: W,
 }
 
-unsafe impl Send for Consumer {}
+unsafe impl<W: WaitStrategy> Send for Consumer<W> {}
 
-impl Consumer {
+impl<W: WaitStrategy> Consumer<W> {
     /// Attempts to consume the next available payload without blocking.
     pub fn try_consume<R>(&mut self, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
         let index = self.buffer.index(self.next_read);
@@ -152,14 +154,10 @@ impl Consumer {
             let slot_ptr = self.buffer.slot(index);
             let slot = (&*slot_ptr).assume_init_ref();
             
-            // Busy-spin until the specific slot is published.
-            loop {
-                let published = slot.published_seq.load(Ordering::Acquire);
-                if published == self.next_read {
-                    break;
-                }
-                std::hint::spin_loop();
-            }
+            // Wait for the specific slot to be published using the configured wait strategy.
+            self.wait_strategy.wait_for(|| {
+                slot.published_seq.load(Ordering::Acquire) == self.next_read
+            });
             
             f(slot.data())
         };
@@ -180,18 +178,63 @@ impl Consumer {
 // Factory
 // =============================================================================
 
-/// Creates a new MPSC (Multi-Producer, Single-Consumer) queue.
-pub fn mpsc(capacity: usize, num_producers: usize) -> (Vec<Producer>, Consumer) {
-    let buffer = RingBuffer::<MpscSlot>::new(capacity);
+/// Creates a new MPSC (Multi-Producer, Single-Consumer) queue using the default BusySpin wait strategy.
+pub fn mpsc(capacity: usize, num_producers: usize) -> (Vec<Producer>, Consumer<BusySpin>) {
+    mpsc_with_wait(capacity, num_producers, BusySpin)
+}
+
+/// Creates a new MPSC queue using the UCB1 AdaptiveTuner wait strategy.
+pub fn mpsc_adaptive(capacity: usize, num_producers: usize) -> (Vec<Producer>, Consumer<crate::wait::AdaptiveTuner>) {
+    let buffer = Arc::new(RingBuffer::<MpscSlot>::new(capacity));
+    let claim_seq = Arc::new(Sequence::new(0));
+    let read_seq = Arc::new(Sequence::new(0));
+
+    let telemetry = crate::wait::QueueTelemetry {
+        write_seq: Arc::clone(&claim_seq), // For MPSC, claim_seq is the write boundary
+        read_seq: Arc::clone(&read_seq),
+    };
+    let wait_strategy = crate::wait::AdaptiveTuner::new(telemetry);
 
     for i in 0..capacity {
+        let index = buffer.index(i as u64);
         unsafe {
-            let ptr = buffer.slot_mut(i);
-            (&mut *ptr).write(MpscSlot::new());
+            let slot_ptr = buffer.slot_mut(index);
+            slot_ptr.write(std::mem::MaybeUninit::new(MpscSlot::new()));
         }
     }
 
-    let buffer = Arc::new(buffer);
+    let mut producers = Vec::with_capacity(num_producers);
+    for _ in 0..num_producers {
+        producers.push(Producer {
+            buffer: Arc::clone(&buffer),
+            claim_seq: Arc::clone(&claim_seq),
+            read_seq: Arc::clone(&read_seq),
+            cached_read_seq: 0,
+        });
+    }
+
+    let consumer = Consumer {
+        buffer,
+        read_seq,
+        next_read: 0,
+        wait_strategy,
+    };
+
+    (producers, consumer)
+}
+
+/// Creates a new MPSC queue using a custom wait strategy.
+pub fn mpsc_with_wait<W: WaitStrategy>(capacity: usize, num_producers: usize, wait_strategy: W) -> (Vec<Producer>, Consumer<W>) {
+    let buffer = Arc::new(RingBuffer::<MpscSlot>::new(capacity));
+
+    for i in 0..capacity {
+        let index = buffer.index(i as u64);
+        unsafe {
+            let slot_ptr = buffer.slot_mut(index);
+            slot_ptr.write(std::mem::MaybeUninit::new(MpscSlot::new()));
+        }
+    }
+
     let claim_seq = Arc::new(Sequence::new(0));
     let read_seq = Arc::new(Sequence::new(0));
 
@@ -209,6 +252,7 @@ pub fn mpsc(capacity: usize, num_producers: usize) -> (Vec<Producer>, Consumer) 
         buffer,
         read_seq,
         next_read: 0,
+        wait_strategy,
     };
 
     (producers, consumer)

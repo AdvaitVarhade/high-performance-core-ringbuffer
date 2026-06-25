@@ -10,10 +10,10 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use crate::barrier::SequenceBarrier;
 use crate::buffer::RingBuffer;
 use crate::sequence::Sequence;
-use crate::spsc::{Full, Slot, SLOT_DATA_CAPACITY};
+use crate::spsc::{Full, Slot};
+use crate::wait::{BusySpin, WaitStrategy};
 
 // =============================================================================
 // Producer — Write-Side Handle
@@ -38,14 +38,6 @@ impl Producer {
         let capacity = self.buffer.capacity() as u64;
 
         if self.next_write - self.cached_read_seq >= capacity {
-            // BUG FIX (Loom Causality Violation): 
-            // The user requested a Relaxed scan followed by a single Acquire on the slowest.
-            // However, Loom proved this is a data race: if we only Acquire the slowest,
-            // we fail to establish a happens-before edge with the other consumers' Release stores.
-            // This means we could overwrite their slots while they are still reading them!
-            // FIX: We perform a Relaxed scan to minimize bus traffic, but then issue a single
-            // atomic::fence(Ordering::Acquire). This establishes a happens-before edge with 
-            // ALL Release stores we just observed, safely completing the synchronization.
             let mut min_seq = u64::MAX;
 
             for seq in self.consumer_seqs.iter() {
@@ -87,18 +79,20 @@ impl Producer {
 }
 
 // =============================================================================
-// Consumer — Read-Side Handle
+// Consumer
 // =============================================================================
 
-/// The read-side handle of the SPMC queue.
-pub struct Consumer {
+pub struct Consumer<W: WaitStrategy> {
     buffer: Arc<RingBuffer<Slot>>,
-    barrier: SequenceBarrier,
     read_seq: Arc<Sequence>,
     next_read: u64,
+    write_seq: Arc<Sequence>,
+    wait_strategy: W,
 }
 
-impl Consumer {
+unsafe impl<W: WaitStrategy> Send for Consumer<W> {}
+
+impl<W: WaitStrategy> Consumer<W> {
     /// Attempts to consume the next available payload.
     ///
     /// If data is available, calls `f` with the raw bytes from the slot and
@@ -108,39 +102,31 @@ impl Consumer {
     /// pre-allocated memory. Because the producer tracks all consumer read
     /// sequences, it will never overwrite this slot while the callback is running.
     pub fn try_consume<R>(&mut self, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
-        let available = self.barrier.available();
-        if self.next_read >= available {
-            return None; // Buffer is empty for this consumer
+        if self.next_read >= self.write_seq.load(Ordering::Acquire) {
+            return None;
         }
 
         let index = self.buffer.index(self.next_read);
         let result = unsafe {
-            // Safety: The producer has finished writing this slot (verified by
-            // the Acquire load inside `available()`). The producer will not
-            // overwrite this slot until *all* consumers advance their `read_seq`.
             let slot_ptr = self.buffer.slot(index);
             let slot = (&*slot_ptr).assume_init_ref();
             f(slot.data())
         };
 
-        // Advance this consumer's read position with Release ordering.
-        // This makes our progress visible to the producer's scan.
         self.next_read += 1;
         self.read_seq.store(self.next_read, Ordering::Release);
 
         Some(result)
     }
 
-    /// Consumes the next available payload, blocking if the buffer is empty.
-    ///
-    /// This utilizes the SequenceBarrier's busy-spin wait strategy to achieve
-    /// ultra-low latency when waiting for the producer to publish new events.
+    /// Consumes the next available payload, blocking if it is not yet available.
     pub fn consume_blocking<R>(&mut self, f: impl FnOnce(&[u8]) -> R) -> R {
-        // Block until the producer has published at least `next_read + 1` items.
-        // `write_seq` represents the total number of items published.
-        self.barrier.wait_for(self.next_read + 1);
-
         let index = self.buffer.index(self.next_read);
+
+        self.wait_strategy.wait_for(|| {
+            self.write_seq.load(Ordering::Acquire) > self.next_read
+        });
+
         let result = unsafe {
             let slot_ptr = self.buffer.slot(index);
             let slot = (&*slot_ptr).assume_init_ref();
@@ -159,15 +145,21 @@ impl Consumer {
     }
 }
 
-/// Creates a new SPMC (Single-Producer, Multi-Consumer) queue.
-///
-/// Returns a `Producer` and a `Vec<Consumer>`.
-/// All slots are pre-allocated. The queue operates with strict back-pressure,
-/// meaning the producer will block if the slowest consumer wraps around.
-///
-/// # Panics
-/// If `capacity` is not a power of two or is zero.
-pub fn spmc(capacity: usize, num_consumers: usize) -> (Producer, Vec<Consumer>) {
+// =============================================================================
+// Factory Functions
+// =============================================================================
+
+/// Creates a new SPMC queue using the default BusySpin wait strategy.
+pub fn spmc(capacity: usize, num_consumers: usize) -> (Producer, Vec<Consumer<BusySpin>>) {
+    spmc_with_wait(capacity, num_consumers, || BusySpin)
+}
+
+/// Creates a new SPMC queue using a custom wait strategy factory.
+pub fn spmc_with_wait<W: WaitStrategy, F: FnMut() -> W>(
+    capacity: usize,
+    num_consumers: usize,
+    mut wait_strategy_factory: F,
+) -> (Producer, Vec<Consumer<W>>) {
     let buffer = RingBuffer::<Slot>::new(capacity);
 
     for i in 0..capacity {
@@ -184,16 +176,15 @@ pub fn spmc(capacity: usize, num_consumers: usize) -> (Producer, Vec<Consumer>) 
     let mut consumers = Vec::with_capacity(num_consumers);
 
     for _ in 0..num_consumers {
-        let read_seq = Arc::new(Sequence::new(0));
-        consumer_seqs.push(Arc::clone(&read_seq));
+        let r_seq = Arc::new(Sequence::new(0));
+        consumer_seqs.push(Arc::clone(&r_seq));
 
-        let barrier = SequenceBarrier::new(Arc::clone(&write_seq));
-        
         consumers.push(Consumer {
             buffer: Arc::clone(&buffer),
-            barrier,
-            read_seq,
+            read_seq: Arc::clone(&r_seq),
             next_read: 0,
+            write_seq: Arc::clone(&write_seq),
+            wait_strategy: wait_strategy_factory(),
         });
     }
 
