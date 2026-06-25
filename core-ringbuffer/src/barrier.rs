@@ -52,6 +52,14 @@ impl SequenceBarrier {
             std::hint::spin_loop();
         }
     }
+
+    /// Returns the currently available sequence number without blocking.
+    ///
+    /// Uses `Ordering::Acquire` memory semantics.
+    #[inline]
+    pub fn available(&self) -> u64 {
+        self.dependent_sequence.load(Ordering::Acquire)
+    }
 }
 
 // =============================================================================

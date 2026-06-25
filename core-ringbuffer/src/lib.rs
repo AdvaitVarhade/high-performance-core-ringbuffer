@@ -44,6 +44,11 @@ pub mod buffer;
 // ---------------------------------------------------------------------------
 pub mod spsc;
 
+// ---------------------------------------------------------------------------
+// Module: Lock-free SPMC queue (Cycle 2/3, Increment 2)
+// ---------------------------------------------------------------------------
+pub mod spmc;
+
 // Re-export the generated event types at crate root for ergonomic access.
 pub use event_generated::event::*;
 
