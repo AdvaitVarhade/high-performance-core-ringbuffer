@@ -47,9 +47,47 @@ impl MpscSlot {
 }
 
 // =============================================================================
+// Two-Stage Commit Guard
+// =============================================================================
+
+/// A pinning guard for a claimed slot. Ensures that if an asynchronous task
+/// drops or panics while holding the slot, the slot is safely poisoned instead
+/// of deadlocking the consumer.
+pub struct ClaimedMpscSlot<'a> {
+    slot: &'a mut MpscSlot,
+    sequence: u64,
+    committed: bool,
+}
+
+impl<'a> ClaimedMpscSlot<'a> {
+    #[inline]
+    pub fn data_mut(&mut self) -> &mut [u8] {
+        &mut self.slot.data
+    }
+
+    #[inline]
+    pub fn commit(mut self, len: usize) {
+        self.slot.len = len;
+        self.slot.published_seq.store(self.sequence, Ordering::Release);
+        self.committed = true;
+    }
+}
+
+impl<'a> Drop for ClaimedMpscSlot<'a> {
+    fn drop(&mut self) {
+        if !self.committed {
+            // Task dropped or panicked! Mark the slot as poisoned so the consumer skips it.
+            self.slot.len = usize::MAX;
+            self.slot.published_seq.store(self.sequence, Ordering::Release);
+        }
+    }
+}
+
+// =============================================================================
 // Producer
 // =============================================================================
 
+#[derive(Clone)]
 pub struct Producer {
     buffer: Arc<RingBuffer<MpscSlot>>,
     claim_seq: Arc<Sequence>,
@@ -60,12 +98,8 @@ pub struct Producer {
 unsafe impl Send for Producer {}
 
 impl Producer {
-    /// Attempts to publish a payload into the ring buffer.
-    ///
-    /// If the buffer is full, returns `Err(Full)`.
-    /// Operates using a wait-free `fetch_add` to claim the sequence, but uses
-    /// a CAS loop to handle strict back-pressure against the single consumer.
-    pub fn try_publish(&mut self, data: &[u8]) -> Result<(), Full> {
+    /// Attempts to exclusively claim a slot for zero-copy mutation.
+    pub fn claim_slot(&mut self) -> Result<ClaimedMpscSlot<'_>, Full> {
         let capacity = self.buffer.capacity() as u64;
 
         let sequence = loop {
@@ -79,8 +113,7 @@ impl Producer {
                 }
             }
 
-            // Attempt to claim the sequence. We use `compare_exchange_weak` for
-            // maximum throughput on x86/ARM under high contention.
+            // Attempt to claim the sequence.
             match self.claim_seq.compare_exchange_weak(
                 current_claim,
                 current_claim + 1,
@@ -92,19 +125,25 @@ impl Producer {
             }
         };
 
-        // We have exclusively claimed `sequence`. We can safely mutate the slot.
+        // We have exclusively claimed `sequence`.
         let index = self.buffer.index(sequence);
-        unsafe {
+        let slot = unsafe {
             let slot_ptr = self.buffer.slot_mut(index);
-            let slot = (&mut *slot_ptr).assume_init_mut();
-            
-            slot.write_bytes(data);
-            
-            // Publish the slot!
-            // Release ordering ensures the payload writes are visible to the consumer.
-            slot.published_seq.store(sequence, Ordering::Release);
-        }
+            (&mut *slot_ptr).assume_init_mut()
+        };
 
+        Ok(ClaimedMpscSlot {
+            slot,
+            sequence,
+            committed: false,
+        })
+    }
+
+    /// Attempts to publish a payload into the ring buffer.
+    pub fn try_publish(&mut self, data: &[u8]) -> Result<(), Full> {
+        let mut slot = self.claim_slot()?;
+        slot.data_mut()[..data.len()].copy_from_slice(data);
+        slot.commit(data.len());
         Ok(())
     }
 }
@@ -123,8 +162,10 @@ pub struct Consumer<W: WaitStrategy> {
 unsafe impl<W: WaitStrategy> Send for Consumer<W> {}
 
 impl<W: WaitStrategy> Consumer<W> {
-    /// Attempts to consume the next available payload without blocking.
-    pub fn try_consume<R>(&mut self, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+    /// Attempts to peek at the next available payload without blocking.
+    /// Returns the data slice if available. The caller MUST call `advance_cursor()` 
+    /// after processing the data to free the slot.
+    pub fn try_peek(&mut self) -> Option<&[u8]> {
         let index = self.buffer.index(self.next_read);
         
         let result = unsafe {
@@ -137,35 +178,61 @@ impl<W: WaitStrategy> Consumer<W> {
                 return None;
             }
             
-            f(slot.data())
+            if slot.len == usize::MAX {
+                // Poisoned slot from a canceled task. Skip it immediately.
+                self.next_read += 1;
+                self.read_seq.store(self.next_read, Ordering::Release);
+                return self.try_peek(); // Tail recurse to the next slot
+            }
+            
+            slot.data()
         };
-
-        self.next_read += 1;
-        self.read_seq.store(self.next_read, Ordering::Release);
 
         Some(result)
     }
 
-    /// Consumes the next available payload, blocking if it is not yet available.
-    pub fn consume_blocking<R>(&mut self, f: impl FnOnce(&[u8]) -> R) -> R {
-        let index = self.buffer.index(self.next_read);
-        
-        let result = unsafe {
-            let slot_ptr = self.buffer.slot(index);
-            let slot = (&*slot_ptr).assume_init_ref();
-            
-            // Wait for the specific slot to be published using the configured wait strategy.
-            self.wait_strategy.wait_for(|| {
-                slot.published_seq.load(Ordering::Acquire) == self.next_read
-            });
-            
-            f(slot.data())
-        };
-
+    /// Advances the read cursor. Must be called exactly once after a successful `try_peek`.
+    pub fn advance_cursor(&mut self) {
         self.next_read += 1;
         self.read_seq.store(self.next_read, Ordering::Release);
+    }
 
-        result
+    /// Attempts to consume the next available payload without blocking using a closure.
+    pub fn try_consume<R>(&mut self, mut f: impl FnMut(&[u8]) -> R) -> Option<R> {
+        let data = self.try_peek()?;
+        let result = f(data);
+        self.advance_cursor();
+        Some(result)
+    }
+
+    /// Consumes the next available payload, blocking if it is not yet available.
+    pub fn consume_blocking<R>(&mut self, mut f: impl FnMut(&[u8]) -> R) -> R {
+        loop {
+            let index = self.buffer.index(self.next_read);
+            
+            let result = unsafe {
+                let slot_ptr = self.buffer.slot(index);
+                let slot = (&*slot_ptr).assume_init_ref();
+                
+                // Wait for the specific slot to be published using the configured wait strategy.
+                self.wait_strategy.wait_for(|| {
+                    slot.published_seq.load(Ordering::Acquire) == self.next_read
+                });
+                
+                if slot.len == usize::MAX {
+                    // Poisoned slot from a canceled task. Skip it.
+                    self.next_read += 1;
+                    self.read_seq.store(self.next_read, Ordering::Release);
+                    continue;
+                }
+                
+                f(slot.data())
+            };
+
+            self.next_read += 1;
+            self.read_seq.store(self.next_read, Ordering::Release);
+            return result;
+        }
     }
 
     #[inline]
